@@ -1,58 +1,37 @@
-from App.models import Shift
-from App.database import db
 from datetime import datetime
-from App.controllers.user import get_user
-
-from App.models import Shift, Schedule
 from App.database import db
-from datetime import datetime
 from App.controllers.user import get_user
+from App.models.admin import Admin
+from App.controllers.schedule_controller import ScheduleController
 
-def create_schedule(admin_id, scheduleName): #Not sure why this was missing
+def create_schedule(admin_id, schedule_name):
+    """Allow an admin to create a new schedule."""
     admin = get_user(admin_id)
     if not admin or admin.role != "admin":
         raise PermissionError("Only admins can create schedules")
 
-    new_schedule = Schedule(
-        created_by=admin_id,
-        name=scheduleName,
-        created_at=datetime.utcnow()
-    )
+    return ScheduleController.create_schedule(admin_id, schedule_name)
 
-    db.session.add(new_schedule)
-    db.session.commit()
-
-    return new_schedule
-
-def schedule_shift(admin_id, staff_id, schedule_id, start_time, end_time):
+def add_shift(admin_id, staff_id, schedule_id, start_time, end_time, shift_type="day"):
+    """Allow an admin to manually add a shift."""
     admin = get_user(admin_id)
-    staff = get_user(staff_id)
-
-    schedule = db.session.get(Schedule, schedule_id)
-
     if not admin or admin.role != "admin":
         raise PermissionError("Only admins can schedule shifts")
-    if not staff or staff.role != "staff":
-        raise ValueError("Invalid staff member")
-    if not schedule:
-        raise ValueError("Invalid schedule ID")
 
-    new_shift = Shift(
-        staff_id=staff_id,
-        schedule_id=schedule_id,
-        start_time=start_time,
-        end_time=end_time
-    )
+    return ScheduleController.controller_add_shift(schedule_id, staff_id, start_time, end_time, shift_type)
 
-    db.session.add(new_shift)
-    db.session.commit()
-
-    return new_shift
-
-
-def get_shift_report(admin_id):
+def auto_populate_schedule(admin_id, schedule_id, strategy_name):
+    """Allow an admin to auto-populate shifts using a strategy."""
     admin = get_user(admin_id)
     if not admin or admin.role != "admin":
-        raise PermissionError("Only admins can view shift reports")
+        raise PermissionError("Only admins can populate schedules")
 
-    return [shift.get_json() for shift in Shift.query.order_by(Shift.start_time).all()]
+    return ScheduleController.auto_populate(schedule_id, strategy_name)
+
+def get_schedule_report(admin_id, schedule_id):
+    """Allow an admin to view the schedule report."""
+    admin = get_user(admin_id)
+    if not admin or admin.role != "admin":
+        raise PermissionError("Only admins can view schedule reports")
+
+    return ScheduleController.get_Schedule_report(schedule_id)

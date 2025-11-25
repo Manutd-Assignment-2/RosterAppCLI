@@ -10,6 +10,7 @@ from App.controllers import (
     create_user, get_all_users_json, get_all_users, initialize,
     schedule_shift, get_combined_roster, clock_in, clock_out, get_shift_report, login,loginCLI
 )
+from App.controllers import set_preferences, get_preferences
 
 app = create_app()
 migrate = get_migrate(app)
@@ -198,7 +199,99 @@ def view_schedule_command(schedule_id):
         print(f"✅ Viewing schedule {schedule_id}:")
         print(schedule.get_json())
 
+
+@schedule_cli.command("auto", help="Auto-generate schedule using AI strategies (SPECIAL FEATURE)")
+@click.argument("strategy", default="even-distribute")
+@click.option("--days", default=7, help="Number of days to schedule")
+def auto_schedule_command(strategy, days):
+    """
+    Auto-populate schedule using intelligent scheduling strategies.
+    
+    Strategies available:
+    - even-distribute: Fairly distribute shifts across all staff
+    - minimize-days: Minimize total days each staff member works
+    - preference-based: Match shifts to staff shift type preferences
+    
+    Example:
+    $ flask schedule auto even-distribute --days 14
+    """
+    from App.controllers.scheduling import schedule_client
+    from App.models import Staff
+    from datetime import datetime, timedelta
+    
+    admin = require_admin_login()
+    
+    # Get all available staff
+    staff_list = Staff.query.all()
+    if not staff_list:
+        print("No staff available. Create staff members first.")
+        return
+    
+    # Set date range
+    start_date = datetime.now().date()
+    end_date = start_date + timedelta(days=days)
+    
+    # Validate strategy
+    available = schedule_client.get_available_strategies()
+    if strategy not in available:
+        print(f" Invalid strategy. Available: {', '.join(available)}")
+        return
+    
+    try:
+        print(f" Generating {strategy} schedule for {len(staff_list)} staff over {days} days...")
+        result = schedule_client.auto_populate(
+            admin_id=admin.id,
+            strategy_name=strategy,
+            staff_list=staff_list,
+            start_date=start_date,
+            end_date=end_date,
+            shifts_per_day=2
+        )
+        
+        print(f"\n Schedule auto-generated using '{strategy}' strategy!")
+        print(f" Schedule ID: {result['schedule'].id}")
+        print(f"Performance Score: {result['score']:.2f}")
+        print(f"\ Summary:\n{result['summary']}")
+        
+    except Exception as e:
+        print(f" Failed to auto-generate schedule: {str(e)}")
+
 app.cli.add_command(schedule_cli)
+
+prefs_cli = AppGroup('prefs', help='Preferences commands')
+
+
+@prefs_cli.command("set", help="Set preferences for a staff user")
+@click.argument("staff_id", type=int)
+@click.option("--preferred", default="", help="Comma separated preferred shift types")
+@click.option("--skills", default="", help="Comma separated skills")
+@click.option("--unavailable", default="", help="Comma separated unavailable weekday ints")
+@click.option("--max_hours", default=None, type=int, help="Max hours per week")
+def prefs_set_command(staff_id, preferred, skills, unavailable, max_hours):
+    prefs = [p for p in preferred.split(",") if p] if preferred else None
+    skills_list = [s for s in skills.split(",") if s] if skills else None
+    unavailable_list = [int(x) for x in unavailable.split(",") if x] if unavailable else None
+    result = set_preferences(
+        staff_id,
+        preferred_shift_types=prefs,
+        skills=skills_list,
+        unavailable_days=unavailable_list,
+        max_hours_per_week=max_hours,
+    )
+    print("✅ Preferences set:")
+    print(result.get_json())
+
+
+@prefs_cli.command("get", help="Get preferences for a staff user")
+@click.argument("staff_id", type=int)
+def prefs_get_command(staff_id):
+    prefs = get_preferences(staff_id)
+    if not prefs:
+        print("No preferences found for this staff user")
+    else:
+        print(prefs)
+
+app.cli.add_command(prefs_cli)
 '''
 Test Commands
 '''

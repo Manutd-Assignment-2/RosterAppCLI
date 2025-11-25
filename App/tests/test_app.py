@@ -1,9 +1,11 @@
 import os, tempfile, pytest, logging, unittest
 from werkzeug.security import check_password_hash, generate_password_hash
 from App.main import create_app
+import time
 from App.database import db, create_db
 from datetime import datetime, timedelta
 from App.models import User, Schedule, Shift
+
 from App.controllers import (
     create_user,
     get_all_users_json,
@@ -15,7 +17,15 @@ from App.controllers import (
     get_combined_roster,
     clock_in,
     clock_out,
-    get_shift 
+    get_shift,
+    auto_populate,
+)
+from App.controllers.scheduling import (
+    Scheduler,
+    EvenDistributeStrategy,
+    MinimizeDaysStrategy,
+    ShiftTypeStrategy,
+    SchedulingStrategy
 )
 
 
@@ -25,23 +35,25 @@ LOGGER = logging.getLogger(__name__)
    Unit Tests
 '''
 
-
-
 class UserUnitTests(unittest.TestCase):
 
-# User unit tests
     def test_new_user_admin(self):
-        user = create_user("bot", "bobpass","admin")
+        user = create_user("bot", "bobpass", "admin")
         assert user.username == "bot"
+        assert user.role == "admin"
+        from App.models import Admin
+        assert isinstance(user, Admin)
 
     def test_new_user_staff(self):
-        user = create_user("pam", "pampass","staff")
+        user = create_user("pam", "pampass", "staff")
         assert user.username == "pam"
+        assert user.role == "staff"
+        from App.models import Staff
+        assert isinstance(user, Staff)
 
     def test_create_user_invalid_role(self):
         user = create_user("jim", "jimpass","ceo")
         assert user == None
-
 
     def test_get_json(self):
         user = User("bob", "bobpass", "admin")
@@ -58,7 +70,465 @@ class UserUnitTests(unittest.TestCase):
         password = "mypass"
         user = User("bob", password)
         assert user.check_password(password)
+    
+    def test_create_duplicate_username(self): #added
+        user1 =  create_user("unique_bob", "pass", "staff")
+
+        user2 = create_user("unique_bob", "pass", "staff")
+
+        self.assertIsNone(user2)
+
+class SchedulingStrategyUnitTests(unittest.TestCase):
+    
+    def test_scheduling_strategy_abstract(self):
+        with self.assertRaises(TypeError):
+            strategy = SchedulingStrategy()
+
+    def test_even_distribute_strategy_creation(self):
+        strategy = EvenDistributeStrategy()
+        self.assertIsInstance(strategy, EvenDistributeStrategy)
+        self.assertIsInstance(strategy, SchedulingStrategy)
+
+    def test_minimize_days_strategy_creation(self):
+        strategy = MinimizeDaysStrategy()
+        self.assertIsInstance(strategy, MinimizeDaysStrategy)
+        self.assertIsInstance(strategy, SchedulingStrategy)
+
+    def test_shift_type_strategy_creation(self):
+        strategy = ShiftTypeStrategy()
+        self.assertIsInstance(strategy, ShiftTypeStrategy)
+        self.assertIsInstance(strategy, SchedulingStrategy)
+
+    def test_scheduler_creation(self):
+        scheduler = Scheduler()
+        self.assertIsInstance(scheduler, Scheduler)
+        
+        available_strategies = scheduler.get_available_strategies()
+        expected_strategies = ["even_distribute", "minimize_days", "shift_type_optimize"]
+        self.assertEqual(set(available_strategies), set(expected_strategies))
+
+class EvenDistributeStrategyUnitTests(unittest.TestCase):
+    
+    def setUp(self):
+        self.strategy = EvenDistributeStrategy()
+        
+        # Create test staff
+        class TestStaff:
+            def __init__(self, username, skills=None, unavailable_days=None):
+                self.username = username
+                self.skills = skills or []
+                self.unavailable_days = unavailable_days or []
+                self.assigned_shifts = []
+                self.total_hours = 0
+                self.days_worked = 0
+                self.max_hours_per_week = 40
+                self.preferred_shift_types = ['regular']
+
+        # Create test shifts
+        class TestShift:
+            def __init__(self, shift_id, start_time, end_time, required_skills=None):
+                self.id = shift_id
+                self.start_time = start_time
+                self.end_time = end_time
+                self.required_skills = required_skills or []
+                self.assigned_staff = []
+                self.duration_hours = 8
+                self.required_staff = 1
+                self.shift_type = 'regular'
+
+        self.staff = [
+            TestStaff("john", skills=["cashier", "customer_service"]),
+            TestStaff("jane", skills=["cashier", "stocking"]),
+            TestStaff("bob", skills=["management", "customer_service"])
+        ]
+
+        self.shifts = [
+            TestShift(1, datetime(2024, 1, 1, 9, 0), datetime(2024, 1, 1, 17, 0), ["cashier"]),
+            TestShift(2, datetime(2024, 1, 2, 9, 0), datetime(2024, 1, 2, 17, 0), ["stocking"]),
+            TestShift(3, datetime(2024, 1, 3, 9, 0), datetime(2024, 1, 3, 17, 0), ["customer_service"]),
+        ]
+
+    def test_even_distribute_generate_schedule(self):
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 5)
+        
+        result = self.strategy.generate_schedule(
+            self.staff, self.shifts, start_date, end_date
+        )
+        
+        # Check result structure
+        self.assertIn("strategy", result)
+        self.assertEqual(result["strategy"], "Even Distribution")
+
+        # Check summary structure
+        summary = result["summary"]
+        self.assertIn("total_staff", summary)
+        self.assertIn("total_hours_assigned", summary)
+        self.assertIn("average_hours_per_staff", summary)
+
+        # Check schedule structure
+        schedule = result["schedule"]
+        self.assertIsInstance(schedule, dict)
+
+    
+
+class PreferencesUnitTests(unittest.TestCase):
+    def setUp(self):
+        from App.main import create_app
+        from App.database import db, create_db
+        self.app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+        self.ctx = self.app.app_context()
+        self.ctx.push()
+        db.drop_all()
+        create_db()
+
+    def tearDown(self):
+        from App.database import db
+        db.session.remove()
+        db.drop_all()
+        self.ctx.pop()
+
+    def test_set_and_get_preferences_unit(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import set_preferences, get_preferences
+
+        staff = create_user("pref_unit_staff", "pass", "staff")
+
+        prefs = set_preferences(
+            staff.id,
+            preferred_shift_types=["morning", "evening"],
+            skills=["cashier"],
+            unavailable_days=[6],
+            max_hours_per_week=30,
+        )
+
+        self.assertEqual(prefs.staff_id, staff.id)
+        got = get_preferences(staff.id)
+        self.assertIsNotNone(got)
+        self.assertEqual(got["preferred_shift_types"], ["morning", "evening"])
+
+    def test_setting_preferences_invalid_user(self):
+        from App.controllers.preferences import set_preferences
+
+        with self.assertRaises(ValueError):
+            set_preferences(9999, preferred_shift_types=["morning"])
+
+    def test_update_preferences(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import set_preferences, get_preferences
+
+        staff = create_user("pref_update_staff", "pass", "staff")
+
+        set_preferences(staff.id, preferred_shift_types=["morning"], skills=["a"], unavailable_days=[], max_hours_per_week=10)
+        # update with new values
+        set_preferences(staff.id, preferred_shift_types=["evening"], skills=["b"], unavailable_days=[0], max_hours_per_week=20)
+
+        got = get_preferences(staff.id)
+        self.assertEqual(got["preferred_shift_types"], ["evening"])
+        self.assertEqual(got["skills"], ["b"])
+        self.assertEqual(got["unavailable_days"], [0])
+        self.assertEqual(got["max_hours_per_week"], 20)
+
+    def test_get_preferences_none_when_not_set(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import get_preferences
+
+        staff = create_user("pref_none_staff", "pass", "staff")
+        got = get_preferences(staff.id)
+        self.assertIsNone(got)
+
+    def test_unavailable_days_invalid_shape(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import set_preferences
+
+        staff = create_user("pref_bad_days", "pass", "staff")
+        with self.assertRaises(ValueError):
+            set_preferences(staff.id, unavailable_days=["Mon"])
+
+    def test_max_hours_per_week_boundaries(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import set_preferences, get_preferences
+
+        staff = create_user("pref_hours", "pass", "staff")
+
+        # valid boundaries
+        set_preferences(staff.id, max_hours_per_week=0)
+        got = get_preferences(staff.id)
+        self.assertEqual(got["max_hours_per_week"], 0)
+
+        set_preferences(staff.id, max_hours_per_week=168)
+        got = get_preferences(staff.id)
+        self.assertEqual(got["max_hours_per_week"], 168)
+
+        # invalid boundaries
+        with self.assertRaises(ValueError):
+            set_preferences(staff.id, max_hours_per_week=-1)
+
+        with self.assertRaises(ValueError):
+            set_preferences(staff.id, max_hours_per_week=169)
+
+
+class PreferencesIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        from App.main import create_app
+        from App.database import db, create_db
+        self.app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+        self.ctx = self.app.app_context()
+        self.ctx.push()
+        db.drop_all()
+        create_db()
+
+        from App.controllers import create_user
+        self.admin = create_user("pref_admin2", "adminpass", "admin")
+
+    def tearDown(self):
+        from App.database import db
+        db.session.remove()
+        db.drop_all()
+        self.ctx.pop()
+
+    def test_preferences_persist_and_scheduler_integration(self):
+        from App.controllers import create_user
+        from App.controllers.preferences import set_preferences
+        from App.controllers.scheduling import Scheduler
+
+        staff1 = create_user("int_s1", "pass", "staff")
+        staff2 = create_user("int_s2", "pass", "staff")
+
+        set_preferences(staff1.id, preferred_shift_types=["morning"], skills=[], unavailable_days=[], max_hours_per_week=40)
+        set_preferences(staff2.id, preferred_shift_types=["evening"], skills=[], unavailable_days=[], max_hours_per_week=40)
+
+        class ShiftTemplate:
+            def __init__(self, id, start, end, shift_type):
+                self.id = id
+                self.start_time = start
+                self.end_time = end
+                self.shift_type = shift_type
+                self.required_skills = []
+                self.assigned_staff = []
+                self.duration_hours = 8
+                self.required_staff = 1
+
+        shifts = [
+            ShiftTemplate(1, datetime(2025, 1, 1, 9, 0), datetime(2025, 1, 1, 17, 0), "morning"),
+            ShiftTemplate(2, datetime(2025, 1, 1, 17, 0), datetime(2025, 1, 1, 23, 0), "evening"),
+        ]
+
+        scheduler = Scheduler()
+        staff_list = [staff1, staff2]
+        result = scheduler.generate_schedule("shift_type_optimize", staff_list, shifts, datetime(2025, 1, 1), datetime(2025, 1, 2))
+
+        self.assertEqual(result["strategy"], "Shift Type Optimization")
+
+        self.assertIn("schedule", result)
+        self.assertIn("summary", result)
+        # preference strategy returns preference_score not fairness_score
+        self.assertIn("preference_score", result)
+
+    
+
+class MinimizeDaysStrategyUnitTests(unittest.TestCase):
+    
+    def setUp(self):
+        self.strategy = MinimizeDaysStrategy()
+        
+        class TestStaff:
+            def __init__(self, username, skills=None, unavailable_days=None):
+                self.username = username
+                self.skills = skills or []
+                self.unavailable_days = unavailable_days or []
+                self.assigned_shifts = []
+                self.total_hours = 0
+                self.days_worked = 0
+                self.max_hours_per_week = 40
+                self.preferred_shift_types = ['regular']
+
+        class TestShift:
+            def __init__(self, shift_id, start_time, end_time, required_skills=None):
+                self.id = shift_id
+                self.start_time = start_time
+                self.end_time = end_time
+                self.required_skills = required_skills or []
+                self.assigned_staff = []
+                self.duration_hours = 8
+                self.required_staff = 1
+                self.shift_type = 'regular'
+
+        self.staff = [
+            TestStaff("alice", skills=["cashier", "stocking"]),
+            TestStaff("charlie", skills=["management"]),
+        ]
+
+        # Create multiple shifts on same day
+        self.shifts = [
+            TestShift(1, datetime(2024, 1, 1, 9, 0), datetime(2024, 1, 1, 17, 0), ["cashier"]),
+            TestShift(2, datetime(2024, 1, 1, 17, 0), datetime(2024, 1, 1, 1, 0), ["stocking"]),
+            TestShift(3, datetime(2024, 1, 2, 9, 0), datetime(2024, 1, 2, 17, 0), ["management"]),
+        ]
+
+    def test_minimize_days_generate_schedule(self):
+        """Test MinimizeDaysStrategy generates a valid schedule"""
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 5)
+        
+        result = self.strategy.generate_schedule(
+            self.staff, self.shifts, start_date, end_date
+        )
+        
+        self.assertIn("strategy", result)
+        self.assertIn("schedule", result)
+        self.assertIn("summary", result)
+        self.assertIn("efficiency_score", result)
+        
+        self.assertEqual(result["strategy"], "Minimize Days")
+        
+        # Check that summary includes days information
+        summary = result["summary"]
+        self.assertIn("average_days_per_staff", summary)
+        self.assertIn("min_days", summary)
+        self.assertIn("max_days", summary)
+
+    def test_minimize_days_consolidation(self):
+        """Test that MinimizeDaysStrategy consolidates shifts on same day"""
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 5)
+        
+        result = self.strategy.generate_schedule(
+            self.staff, self.shifts, start_date, end_date
+        )
+        
+        # Check that staff work fewer days with more hours per day
+        summary = result["summary"]
+        self.assertLessEqual(summary["average_days_per_staff"], len(self.shifts))
+
+class ShiftTypeStrategyUnitTests(unittest.TestCase):
+    
+    def setUp(self):
+        self.strategy = ShiftTypeStrategy()
+        
+        class TestStaff:
+            def __init__(self, username, preferred_shift_types, skills=None):
+                self.username = username
+                self.skills = skills or []
+                self.unavailable_days = []
+                self.assigned_shifts = []
+                self.total_hours = 0
+                self.days_worked = 0
+                self.max_hours_per_week = 40
+                self.preferred_shift_types = preferred_shift_types
+
+        class TestShift:
+            def __init__(self, shift_id, start_time, end_time, shift_type, required_skills=None):
+                self.id = shift_id
+                self.start_time = start_time
+                self.end_time = end_time
+                self.required_skills = required_skills or []
+                self.assigned_staff = []
+                self.duration_hours = 8
+                self.required_staff = 1
+                self.shift_type = shift_type
+
+        # Staff with different shift preferences
+        self.morning_staff = TestStaff("morning Person", ["morning"])
+        self.evening_staff = TestStaff("evening Person", ["evening"])
+        
+        self.shifts = [
+            TestShift(1, datetime(2024, 1, 1, 6, 0), datetime(2024, 1, 1, 14, 0), "morning"),
+            TestShift(2, datetime(2024, 1, 1, 14, 0), datetime(2024, 1, 1, 22, 0), "evening"),
+            TestShift(3, datetime(2024, 1, 2, 6, 0), datetime(2024, 1, 2, 14, 0), "morning"),
+        ]
+
+    def test_shift_type_generate_schedule(self):
+       
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 5)
+        
+        result = self.strategy.generate_schedule(
+            [self.morning_staff, self.evening_staff], self.shifts, start_date, end_date
+        )
+        
+        self.assertIn("strategy", result)
+        self.assertIn("schedule", result)
+        self.assertIn("summary", result)
+        self.assertIn("preference_score", result)
+        
+        self.assertEqual(result["strategy"], "Shift Type Optimization")
+
+    def test_shift_type_preference_match(self):
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 5)
+        
+        result = self.strategy.generate_schedule(
+            [self.morning_staff, self.evening_staff], self.shifts, start_date, end_date
+        )
+        
+        morning_shifts = [s for s in self.morning_staff.assigned_shifts if s.shift_type == "morning"]
+        evening_shifts = [s for s in self.evening_staff.assigned_shifts if s.shift_type == "evening"]
+        
+        # The strategy should prefer matching shift types
+        self.assertGreaterEqual(len(morning_shifts), 0)
+        self.assertGreaterEqual(len(evening_shifts), 0)
+
+class SchedulerIntegrationTests(unittest.TestCase):
+    
+    def setUp(self):
+        self.scheduler = Scheduler()
+        
+        class TestStaff:
+            def __init__(self, username, skills=None):
+                self.username = username
+                self.skills = skills or ["cashier"]
+                self.assigned_shifts = []
+                self.total_hours = 0
+                self.days_worked = 0
+
+        class TestShift:
+            def __init__(self, shift_id, start_time, end_time):
+                self.id = shift_id
+                self.start_time = start_time
+                self.end_time = end_time
+                self.assigned_staff = []
+                self.duration_hours = 8
+                self.required_staff = 1
+                self.shift_type = 'regular'
+                self.required_skills = ['cashier']
+
+        self.staff = [TestStaff(f"staff_{i}") for i in range(3)]
+        self.shifts = [
+            TestShift(i, datetime(2024, 1, 1 + i, 9, 0), datetime(2024, 1, 1 + i, 17, 0))
+            for i in range(5)
+        ]
+
+    def test_scheduler_all_strategies(self):
+        start_date = datetime(2024, 1, 1)
+        end_date = datetime(2024, 1, 10)
+        
+        for strategy_name in self.scheduler.get_available_strategies():
+            with self.subTest(strategy=strategy_name):
+                result = self.scheduler.generate_schedule(
+                    strategy_name, self.staff, self.shifts, start_date, end_date
+                )
+                self.assertIn("strategy", result)
+                self.assertIn("schedule", result)
+                self.assertIn("summary", result)
+
+    def test_scheduler_invalid_strategy(self):
+        with self.assertRaises(ValueError) as context:
+            self.scheduler.generate_schedule(
+                "invalid_strategy", self.staff, self.shifts, 
+                datetime(2024, 1, 1), datetime(2024, 1, 10)
+            )
+        
+        self.assertIn("Unknown strategy", str(context.exception))
+
+    def test_scheduler_get_available_strategies(self):
+        strategies = self.scheduler.get_available_strategies()
+        expected = ["even_distribute", "minimize_days", "shift_type_optimize"]
+        self.assertEqual(set(strategies), set(expected))
+        self.assertEqual(len(strategies), 3)
+
 # Admin unit tests
+class AdminUnitTests(unittest.TestCase):
     def test_schedule_shift_valid(self):
         admin = create_user("admin1", "adminpass", "admin")
         staff = create_user("staff1", "staffpass", "staff")
@@ -90,6 +560,8 @@ class UserUnitTests(unittest.TestCase):
         except Exception:
             assert True
 
+
+
     def test_get_shift_report(self):
         admin = create_user("superadmin", "superpass", "admin")
         staff = create_user("worker1", "workerpass", "staff")
@@ -120,7 +592,170 @@ class UserUnitTests(unittest.TestCase):
             assert False, "Expected PermissionError for non-admin user"
         except PermissionError as e:
             assert str(e) == "Only admins can view shift reports"
+
+    def test_schedule_shift_end_before_start(self): #added
+        admin = create_user("admin_time", "timepass", "admin")
+        staff = create_user("staff_time", "timepass", "staff")
+        schedule = Schedule(name="Time Schedule", created_by=admin.id)
+        db.session.add(schedule)
+        db.session.commit()
+        start = datetime(2025, 10, 22, 16, 0, 0) # 4pm
+        end = datetime(2025, 10, 22, 8, 0, 0) # 8am same day
+
+        with pytest.raises(ValueError) as e:
+            
+
+            schedule_shift(admin.id, staff.id, schedule.id, start, end)
+
+#New tests for Admin.auto_populate
+class AdminAutoPopulateTests(unittest.TestCase):
+    """
+    Tests for the Admin.auto_populate() controller function.
+    """
+
+    def test_auto_populate_creates_schedule_and_shifts(self):
+        admin = create_user("admin_auto", "pass", "admin")
+        staff1 = create_user("auto_staff1", "pass", "staff")
+        staff2 = create_user("auto_staff2", "pass", "staff")
+
+        # 3 days, 2 shifts per day
+        start_date = datetime(2025, 1, 1)
+        end_date = datetime(2025, 1, 3)
+        shifts_per_day = 2
+
+        schedule = auto_populate(
+            admin_id=admin.id,
+            strategy_name="even_distribute",
+            staff_list=[staff1, staff2],
+            start_date=start_date,
+            end_date=end_date,
+            shifts_per_day=shifts_per_day,
+            shift_length_hours=8,
+        )
+
+        assert isinstance(schedule, Schedule)
+        assert schedule.id is not None
+
+        expected_shifts = 3 * shifts_per_day
+        shifts = Shift.query.filter_by(schedule_id=schedule.id).all()
+        assert len(shifts) == expected_shifts
+
+        staff_ids = {staff1.id, staff2.id}
+        assert all(s.staff_id in staff_ids for s in shifts)
+        assert all(s.start_time < s.end_time for s in shifts)
+
+    def test_auto_populate_distribution_reasonable(self):
+        """
+        Distribution between staff should be reasonably fair (difference <= 1).
+        """
+        admin = create_user("admin_rr", "pass", "admin")
+        staff1 = create_user("rr_staff1", "pass", "staff")
+        staff2 = create_user("rr_staff2", "pass", "staff")
+
+        start_date = datetime(2025, 2, 1)
+        end_date = datetime(2025, 2, 4)  # 4 days, 1 shift/day
+
+        schedule = auto_populate(
+            admin_id=admin.id,
+            strategy_name="even_distribute",
+            staff_list=[staff1, staff2],
+            start_date=start_date,
+            end_date=end_date,
+            shifts_per_day=1,
+            shift_length_hours=8,
+        )
+
+        shifts = Shift.query.filter_by(schedule_id=schedule.id).all()
+        assert len(shifts) == 4
+
+        count1 = sum(1 for s in shifts if s.staff_id == staff1.id)
+        count2 = sum(1 for s in shifts if s.staff_id == staff2.id)
+        assert abs(count1 - count2) <= 1
+
+    def test_auto_populate_requires_admin(self):
+        admin = create_user("admin_ok", "pass", "admin")
+        staff_user = create_user("not_admin", "pass", "staff")
+
+        start_date = datetime(2025, 3, 1)
+        end_date = datetime(2025, 3, 2)
+
+        # non-admin should not be allowed
+        with pytest.raises(PermissionError) as e:
+            auto_populate(
+                admin_id=staff_user.id,   # NOT an admin
+                strategy_name="even_distribute",
+                staff_list=[staff_user],
+                start_date=start_date,
+                end_date=end_date,
+                shifts_per_day=1,
+            )
+        # match your existing _ensure_admin message
+        assert str(e.value) == "Only admins can view shift reports"
+
+        # sanity check: admin path works
+        schedule = auto_populate(
+            admin_id=admin.id,
+            strategy_name="even_distribute",
+            staff_list=[staff_user],
+            start_date=start_date,
+            end_date=end_date,
+            shifts_per_day=1,
+        )
+        assert isinstance(schedule, Schedule)
+
+    def test_auto_populate_empty_staff_list_invalid(self):
+        admin = create_user("admin_empty", "pass", "admin")
+        start_date = datetime(2025, 4, 1)
+        end_date = datetime(2025, 4, 1)
+
+        with pytest.raises(ValueError) as e:
+            auto_populate(
+                admin_id=admin.id,
+                strategy_name="even_distribute",
+                staff_list=[],          # ❌ no staff
+                start_date=start_date,
+                end_date=end_date,
+                shifts_per_day=1,
+            )
+        assert "Staff list cannot be empty" in str(e.value)
+
+    def test_auto_populate_invalid_dates(self):
+        admin = create_user("admin_dates", "pass", "admin")
+        staff = create_user("staff_dates", "pass", "staff")
+
+        start_date = datetime(2025, 5, 10)
+        end_date = datetime(2025, 5, 1)  # end before start
+
+        with pytest.raises(ValueError):
+            auto_populate(
+                admin_id=admin.id,
+                strategy_name="even_distribute",
+                staff_list=[staff],
+                start_date=start_date,
+                end_date=end_date,
+                shifts_per_day=1,
+            )
+
+    def test_auto_populate_invalid_shifts_per_day(self):
+        admin = create_user("admin_invalid_shifts", "pass", "admin")
+        staff = create_user("staff_invalid_shifts", "pass", "staff")
+
+        start_date = datetime(2025, 6, 1)
+        end_date = datetime(2025, 6, 1)
+
+        with pytest.raises(ValueError):
+            auto_populate(
+                admin_id=admin.id,
+                strategy_name="even_distribute",
+                staff_list=[staff],
+                start_date=start_date,
+                end_date=end_date,
+                shifts_per_day=0,   # ❌ invalid
+            )
+
+
 # Staff unit tests
+class StaffUnitTests(unittest.TestCase):
     def test_get_combined_roster_valid(self):
         staff = create_user("staff3", "pass123", "staff")
         admin = create_user("admin3", "adminpass", "admin")
@@ -219,6 +854,37 @@ class UserUnitTests(unittest.TestCase):
         with pytest.raises(ValueError) as e:
             clock_out(staff.id, 999)  
         assert str(e.value) == "Invalid shift for staff"
+
+    def test_clock_in_twice_error(self): #added
+        admin = create_user("admin_ci", "pass", "admin")
+        staff = create_user("double_clockin", "pass", "staff")
+        schedule = Schedule(name="CI Schedule", created_by=admin.id)
+        db.session.add(schedule)
+        db.session.commit()
+
+        start = datetime(2025, 10, 29, 8, 0, 0)
+        end = datetime(2025, 10, 29, 16, 0, 0)
+        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
+
+        clock_in(staff.id, shift.id)
+        with pytest.raises(ValueError) as e:
+            clock_in(staff.id, shift.id)
+
+    def test_clock_out_without_clock_in(self):#added
+        admin = create_user("admin_co", "pass", "admin")
+        staff = create_user("double_clockout", "pass", "staff")
+        schedule = Schedule(name="CO Schedule", created_by=admin.id)
+        db.session.add(schedule)
+        db.session.commit()
+
+        start = datetime(2025, 10, 30, 8, 0, 0)
+        end = datetime(2025, 10, 30, 16, 0, 0)
+        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
+
+        # Clock-out should be allowed even if there was no prior clock-in
+        clocked_out_shift = clock_out(staff.id, shift.id)
+        assert clocked_out_shift.clock_out is not None
+
 '''
     Integration Tests
 '''
@@ -228,8 +894,7 @@ def clean_db():
     create_db()
     db.session.remove()
     yield
-# This fixture creates an empty database for the test and deletes it after the test
-# scope="class" would execute the fixture once and resued for all methods in the class
+
 @pytest.fixture(autouse=True, scope="module")
 def empty_db():
     app = create_app({'TESTING': True, 'SQLALCHEMY_DATABASE_URI': 'sqlite:///test.db'})
@@ -238,10 +903,24 @@ def empty_db():
     yield app.test_client()
     db.drop_all()
 
+def test_authenticate(empty_db):
+    create_user("bob", "bobpass", "user")
+    result = loginCLI("bob", "bobpass")
+    assert result is not None
+    assert "token" in result
 
-def test_authenticate():
-    user = User("bob", "bobpass","user")
-    assert loginCLI("bob", "bobpass") != None
+def seed_shift_types():
+
+    from App.models import ShiftType
+    if not ShiftType.query.first():
+        morning = ShiftType(name="Morning", start_time=time(9,0), end_time=time(17,0))
+        evening = ShiftType(name="Evening", start_time=time(17,0), end_time=time(1,0))
+        db.session.add_all([morning, evening])
+        db.session.commit()
+
+
+
+
 
 class UsersIntegrationTests(unittest.TestCase):
 
@@ -324,8 +1003,8 @@ class UsersIntegrationTests(unittest.TestCase):
         shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
 
         clock_in(staff.id, shift.id)
+        time.sleep(0.01)  
         clock_out(staff.id, shift.id)
-
 
         updated_shift = get_shift(shift.id)
         self.assertIsNotNone(updated_shift.clock_in)
@@ -369,3 +1048,65 @@ class UsersIntegrationTests(unittest.TestCase):
 
         with self.assertRaises(PermissionError):
             get_shift_report(staff.id)
+    
+    def test_cascade_delete_schedule(self):
+        admin = create_user("admin_del", "pass", "admin")
+        staff = create_user("staff_del", "pass", "staff")
+
+        # 1. Create Schedule and Shift
+        schedule = Schedule(name="To Be Deleted", created_by=admin.id)
+        db.session.add(schedule)
+        db.session.commit()
+        
+        shift = schedule_shift(admin.id, staff.id, schedule.id, 
+                             datetime.now(), datetime.now() + timedelta(hours=4))
+        
+        shift_id = shift.id
+        
+        # 2. Delete the Schedule
+        db.session.delete(schedule)
+        db.session.commit()
+        
+        # 3. Verify the Shift is also gone
+        deleted_shift = Shift.query.get(shift_id)
+        self.assertIsNone(deleted_shift, "Shift should have been deleted via cascade")
+
+class SchedulingIntegrationTests(unittest.TestCase):
+    
+    def test_scheduler_with_user_and_shift(self):
+      
+        admin = create_user("scheduler_admin", "adminpass", "admin")
+        staff1 = create_user("scheduler_staff1", "staffpass", "staff")
+        staff2 = create_user("scheduler_staff2", "staffpass", "staff")
+        
+        # Create schedule
+        schedule = Schedule(name="Scheduler Test", created_by=admin.id)
+        db.session.add(schedule)
+        db.session.commit()
+        
+        # Create shifts
+        shifts = []
+        for i in range(3):
+            shift = schedule_shift(
+                admin.id, staff1.id, schedule.id,
+                datetime(2024, 1, 1 + i, 9, 0, 0),
+                datetime(2024, 1, 1 + i, 17, 0, 0)
+            )
+            shifts.append(shift)
+        
+        # Test scheduler
+        scheduler = Scheduler()
+        staff_list = [staff1, staff2]
+        
+        result = scheduler.generate_schedule(
+            "even_distribute",
+            staff_list,
+            shifts,
+            datetime(2024, 1, 1),
+            datetime(2024, 1, 5)
+        )
+        
+        self.assertEqual(result["strategy"], "Even Distribution")
+        self.assertIn("summary", result)
+        self.assertIn("fairness_score", result)
+

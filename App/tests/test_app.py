@@ -1,3 +1,4 @@
+#app/tests/test_app.py
 import os, tempfile, pytest, logging, unittest
 from werkzeug.security import check_password_hash, generate_password_hash
 from App.main import create_app
@@ -39,8 +40,8 @@ class UserUnitTests(unittest.TestCase):
         assert user.username == "pam"
 
     def test_create_user_invalid_role(self):
-        user = create_user("jim", "jimpass","ceo")
-        assert user == None
+        with pytest.raises(ValueError):
+            create_user("jim", "jimpass","ceo")
 
 
     def test_get_json(self):

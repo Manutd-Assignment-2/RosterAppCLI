@@ -1,8 +1,9 @@
 from flask import Blueprint, render_template, jsonify, request, flash, send_from_directory, flash, redirect, url_for
-from flask_jwt_extended import jwt_required, current_user, unset_jwt_cookies, set_access_cookies
+from flask_jwt_extended import get_jwt_identity, jwt_required, current_user, unset_jwt_cookies, set_access_cookies, create_access_token
+from App.models import User
+from App.controllers.auth import login
 
-
-from.index import index_views
+from.index import index_views 
 
 from App.controllers import (
     login,
@@ -30,11 +31,12 @@ def login_action():
     token = login(data['username'], data['password'])
     response = redirect(request.referrer)
     if not token:
-        flash('Bad username or password given'), 401
+        flash('Bad username or password given')
     else:
         flash('Login Successful')
         set_access_cookies(response, token) 
     return response
+    
 
 @auth_views.route('/logout', methods=['GET'])
 def logout_action():
@@ -60,7 +62,10 @@ def user_login_api():
 @auth_views.route('/api/identify', methods=['GET'])
 @jwt_required()
 def identify_user():
-    return jsonify({'message': f"username: {current_user.username}, id : {current_user.id}"})
+    return jsonify(
+        #username=current_user.username,
+        id=current_user.id
+    ), 200
 
 @auth_views.route('/api/logout', methods=['GET'])
 def logout_api():

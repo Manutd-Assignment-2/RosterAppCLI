@@ -3,241 +3,201 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from App.main import create_app
 from App.database import db, create_db
 from datetime import datetime, timedelta
-from App.models import User, Schedule, Shift
-from App.controllers import (
-    create_user,
-    get_all_users_json,
-    loginCLI,
-    get_user,
-    update_user,
-    schedule_shift, 
-    get_shift_report,
-    get_combined_roster,
-    clock_in,
-    clock_out,
-    get_shift 
-)
+#modelz
+from App.models import User, Staff, Admin, Schedule, Shift
+from App.models.strategies.even_distribution import EvenDistributionStrategy
+from App.models.strategies.minimize_days import MinimizeDaysStrategy
+from App.models.strategies.balance_day_night import BalanceDayNightStrategy
+#controllerz
+from App.controllers.user import create_user, get_user, update_user, get_all_users_json
+import App.controllers.staff as staff_controller
+import App.controllers.admin as admin_controller
+from App.controllers.schedule_controller import ScheduleController
+from App.controllers.auth import loginCLI
 
-
-LOGGER = logging.getLogger(__name__)
-
-'''
-   Unit Tests
-'''
-
-
-
-class UserUnitTests(unittest.TestCase):
-
-# User unit tests
-    def test_new_user_admin(self):
-        user = create_user("bot", "bobpass","admin")
-        assert user.username == "bot"
-
-    def test_new_user_staff(self):
-        user = create_user("pam", "pampass","staff")
-        assert user.username == "pam"
-
-    def test_create_user_invalid_role(self):
-        user = create_user("jim", "jimpass","ceo")
-        assert user == None
-
-
-    def test_get_json(self):
-        user = User("bob", "bobpass", "admin")
-        user_json = user.get_json()
-        self.assertDictEqual(user_json, {"id":None, "username":"bob", "role":"admin"})
-    
-    def test_hashed_password(self):
-        password = "mypass"
-        user = User(username="tester", password=password)
-        assert user.password != password
-        assert user.check_password(password) is True
-
-    def test_check_password(self):
-        password = "mypass"
-        user = User("bob", password)
-        assert user.check_password(password)
-# Admin unit tests
-    def test_schedule_shift_valid(self):
-        admin = create_user("admin1", "adminpass", "admin")
-        staff = create_user("staff1", "staffpass", "staff")
-        schedule = Schedule(name="Morning Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        start = datetime(2025, 10, 22, 8, 0, 0)
-        end = datetime(2025, 10, 22, 16, 0, 0)
-
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
-
-        assert shift.staff_id == staff.id
-        assert shift.schedule_id == schedule.id
-        assert shift.start_time == start
-        assert shift.end_time == end
-        assert isinstance(shift, Shift)
-
-    def test_schedule_shift_invalid(self):
-        admin = User("admin2", "adminpass", "admin")
-        staff = User("staff2", "staffpass", "staff")
-        invalid_schedule_id = 999
-
-        start = datetime(2025, 10, 22, 8, 0, 0)
-        end = datetime(2025, 10, 22, 16, 0, 0)
-        try:
-            shift = schedule_shift(admin.id, staff.id, invalid_schedule_id, start, end)
-            assert shift is None  
-        except Exception:
-            assert True
-
-    def test_get_shift_report(self):
-        admin = create_user("superadmin", "superpass", "admin")
-        staff = create_user("worker1", "workerpass", "staff")
-        db.session.add_all([admin, staff])
-        db.session.commit()
-
-        schedule = Schedule(name="Weekend Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        shift1 = schedule_shift(admin.id, staff.id, schedule.id,
-                                datetime(2025, 10, 26, 8, 0, 0),
-                                datetime(2025, 10, 26, 16, 0, 0))
-        shift2 = schedule_shift(admin.id, staff.id, schedule.id,
-                                datetime(2025, 10, 27, 8, 0, 0),
-                                datetime(2025, 10, 27, 16, 0, 0))
-        
-        report = get_shift_report(admin.id)
-        assert len(report) >= 2
-        assert report[0]["staff_id"] == staff.id
-        assert report[0]["schedule_id"] == schedule.id
-
-    def test_get_shift_report_invalid(self):
-        non_admin = User("randomstaff", "randompass", "staff")
-
-        try:
-            get_shift_report(non_admin.id)
-            assert False, "Expected PermissionError for non-admin user"
-        except PermissionError as e:
-            assert str(e) == "Only admins can view shift reports"
-# Staff unit tests
-    def test_get_combined_roster_valid(self):
-        staff = create_user("staff3", "pass123", "staff")
-        admin = create_user("admin3", "adminpass", "admin")
-        schedule = Schedule(name="Test Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        # create a shift
-        shift = schedule_shift(admin.id, staff.id, schedule.id,
-                               datetime(2025, 10, 23, 8, 0, 0),
-                               datetime(2025, 10, 23, 16, 0, 0))
-
-        roster = get_combined_roster(staff.id)
-        assert len(roster) >= 1
-        assert roster[0]["staff_id"] == staff.id
-        assert roster[0]["schedule_id"] == schedule.id
-
-    def test_get_combined_roster_invalid(self):
-        non_staff = create_user("admin4", "adminpass", "admin")
-        try:
-            get_combined_roster(non_staff.id)
-            assert False, "Expected PermissionError for non-staff"
-        except PermissionError as e:
-            assert str(e) == "Only staff can view roster"
-
-    def test_clock_in_valid(self):
-        admin = create_user("admin_clock", "adminpass", "admin")
-        staff = create_user("staff_clock", "staffpass", "staff")
-
-        schedule = Schedule(name="Clock Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        start = datetime(2025, 10, 25, 8, 0, 0)
-        end = datetime(2025, 10, 25, 16, 0, 0)
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
-
-        clocked_in_shift = clock_in(staff.id, shift.id)
-        assert clocked_in_shift.clock_in is not None
-        assert isinstance(clocked_in_shift.clock_in, datetime)
-
-    def test_clock_in_invalid_user(self):
-        admin = create_user("admin_clockin", "adminpass", "admin")
-        schedule = Schedule(name="Invalid Clock In", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        staff = create_user("staff_invalid", "staffpass", "staff")
-        start = datetime(2025, 10, 26, 8, 0, 0)
-        end = datetime(2025, 10, 26, 16, 0, 0)
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
-
-        with pytest.raises(PermissionError) as e:
-            clock_in(admin.id, shift.id)
-        assert str(e.value) == "Only staff can clock in"
-
-    def test_clock_in_invalid_shift(self):
-        staff = create_user("clockstaff_invalid", "clockpass", "staff")
-        with pytest.raises(ValueError) as e:
-            clock_in(staff.id, 999)
-        assert str(e.value) == "Invalid shift for staff"
-
-    def test_clock_out_valid(self):
-        admin = create_user("admin_clockout", "adminpass", "admin")
-        staff = create_user("staff_clockout", "staffpass", "staff")
-
-        schedule = Schedule(name="ClockOut Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        start = datetime(2025, 10, 27, 8, 0, 0)
-        end = datetime(2025, 10, 27, 16, 0, 0)
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
-
-        clocked_out_shift = clock_out(staff.id, shift.id)
-        assert clocked_out_shift.clock_out is not None
-        assert isinstance(clocked_out_shift.clock_out, datetime)
-
-    def test_clock_out_invalid_user(self):
-        admin = create_user("admin_invalid_out", "adminpass", "admin")
-        schedule = Schedule(name="Invalid ClockOut Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
-        staff = create_user("staff_invalid_out", "staffpass", "staff")
-        start = datetime(2025, 10, 28, 8, 0, 0)
-        end = datetime(2025, 10, 28, 16, 0, 0)
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
-
-        with pytest.raises(PermissionError) as e:
-            clock_out(admin.id, shift.id)
-        assert str(e.value) == "Only staff can clock out"
-
-    def test_clock_out_invalid_shift(self):
-        staff = create_user("staff_invalid_shift_out", "staffpass", "staff")
-        with pytest.raises(ValueError) as e:
-            clock_out(staff.id, 999)  
-        assert str(e.value) == "Invalid shift for staff"
-'''
-    Integration Tests
-'''
 @pytest.fixture(autouse=True)
 def clean_db():
     db.drop_all()
     create_db()
     db.session.remove()
     yield
-# This fixture creates an empty database for the test and deletes it after the test
-# scope="class" would execute the fixture once and resued for all methods in the class
-@pytest.fixture(autouse=True, scope="module")
+
+@pytest.fixture(autouse= True, scope="module")
 def empty_db():
-    app = create_app({'TESTING': True, 'SQLALCHEMY_DATABASE_URI': 'sqlite:///test.db'})
+    app= create_app({'TESTING': True, 'SQLALCHEMY_DATABASE_URI': 'sqlite://test.db'})
     create_db()
     db.session.remove()
     yield app.test_client()
     db.drop_all()
 
+LOGGER = logging.getLogger(__name__)
+
+
+### User unit tests ###
+
+
+class UserUnitTests(unittest.TestCase):
+
+    def test_create_user_valid(self):
+        user= create_user ("bob", "pass123", "user")
+        self.assertEqual(user.username, "bob")
+        self.assertEqual(user.role, "user")
+        self.assertTrue(user.check_password("pass123"))
+
+    def test_create_user_invalid_role(self):
+        user = create_user("bob", "pass123", "ceo")
+        self.assertIsNone(user)
+
+    def test_check_password_correct(self):
+        user= create_user("alice", "pass123", "user")
+        self.assertTrue (user.check_password("pass123"))
+
+    def test_check_password_incorrect(self):
+        user= create_user("alice2", "pass123", "user")
+        self.assertFalse(user.check_password("wrongpassword"))
+        
+    def test_get_json(self):
+        user = create_user("charlie", "pass123", "user")
+        user_json= user.get_json()
+        self.assertEqual(user.get_json())
+        self.assertEqual(user_json["role"],"user")
+
+    def test_update_username(self):
+        user = create_user("dave", "pass123", "user")
+        update_user (user.id, "newname")
+        updated = get_user(user.id)
+        self.assertEqual (updated.username, "newname")
+    
+### Admin unit test ###
+                                            
+class AdminUnitTests(unittest.TestCase):
+
+    def test_create_schedule_valid(self):
+        admin = create_user("admin1", "adminpass", "admin")
+        schedule = admin_controller.create_schedule(admin.id, "Week Schedule")
+        self.assertEqual(schedule.name, "Week Schedule")
+        self.assertEqual(schedule.created_by, admin.id)
+
+    def test_create_schedule_invalid_user(self):
+        non_admin = create_user("user1", "userpass", "user")
+        with self.assertRaises(PermissionError):
+            admin_controller.create_schedule(non_admin.id, "Invalid Schedule")
+
+    def test_add_shift_valid(self):
+        admin = create_user("admin2", "adminpass", "admin")
+        staff = create_user("staff1", "staffpass", "staff")
+        schedule = admin_controller.create_schedule(admin.id, "Shift Test Schedule")
+
+        start = datetime.now()
+        end = start + timedelta(hours=8)
+        shift = admin_controller.add_shift(admin.id, staff.id, schedule.id, start, end)
+
+        # Reload staff to check assigned shift
+        retrieved_staff = get_user(staff.id)
+        self.assertIn(shift, retrieved_staff.shifts)
+        self.assertEqual(shift.staff_id, staff.id)
+        self.assertEqual(shift.schedule_id, schedule.id)
+
+    def test_add_shift_invalid_user(self):
+        non_admin = create_user("user2", "userpass", "user")
+        staff = create_user("staff2", "staffpass", "staff")
+        schedule = admin_controller.create_schedule(create_user("admin3", "adminpass", "admin").id, "Schedule")
+        start = datetime.now()
+        end = start + timedelta(hours=8)
+
+        with self.assertRaises(PermissionError):
+            admin_controller.add_shift(non_admin.id, staff.id, schedule.id, start, end)
+
+### Staff unit tests ###
+
+class StaffUnitTests(unittest.TestCase):
+
+    def test_staff_creation_valid(self):
+        staff= Staff ("john", "pass123")
+        self.assertEqual(staff.role, "staff")
+        self.assertTrue(staff.check_password("pass123"))
+
+    def test_staff_upcoming_shifts(self):
+        staff= Staff ("alice", "pass123")
+        shift1= Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now()+timedelta(hours=1), end_time=datetime.now()+timedelta(hours=3))
+        shift2= Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now()+timedelta(hours=2), end_time=datetime.now()+timedelta(hours=4))
+        staff.shifts = [shift2, shift1]
+        self.assertEqual (staff.upcoming_shifts, sorted(staff.shifts, key= lambda s: s.start_time))
+
+    def test_staff_current_shift(self):
+        staff = Staff ("bob" , "pass123")
+        now = datetime.now()
+        active_shift = Shift (staff_id= staff.id, schedule_id=1, start_time=now - timedelta(hours=1), end_time=now + timedelta(hours=1))
+        staff.shifts= [active_shift]
+        self.assertEqual(staff.current_shift, active_shift)
+
+    def test_staff_total_hours_scheduled(self):
+        staff = Staff("charlie", "pass123")
+        shift1= Shift (staff_id= staff.id, schedule_id=1, start_time=datetime.now(), end_time= datetime.now() + timedelta(hours=1))
+        shift2= Shift (staff_id= staff.id, schedule_id=1, start_time=datetime.now(), end_time= datetime.now() + timedelta(hours=1))
+        staff.shifts= [shift1, shift2]
+        self.assertAlmostEqual(staff.total_hours_scheduled,5)
+
+    def test_staff_completed_shifts(self):
+        staff = Staff("dana", "pass123")
+        shift1= Shift (staff_id= staff.id, schedule_id=1, start_time=datetime.now(), end_time= datetime.now() + timedelta(hours=1))
+        shift2= Shift (staff_id= staff.id, schedule_id=1, start_time=datetime.now(), end_time= datetime.now() + timedelta(hours=1))
+        shift1.clock_in= datetime.now()
+        shift1.clock_out = datetime.now() +timedelta(hours=1)
+        shift2.clock_in = datetime.now()
+        staff.shifts= [shift1, shift2]
+        self.assertEqual (staff.completed_shifts, [shift1])
+
+    def test_get_json_staff(self):
+        staff = Staff("emma", "pass123")
+        shift1 = Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        staff.shifts = [shift1]
+        json_data = staff.get_json()
+        self.assertEqual(json_data["username"], "emma")
+        self.assertEqual(json_data["role"], "staff")
+        self.assertEqual(json_data["upcoming_shift_count"], len(staff.upcoming_shifts))
+
+    def test_clock_in_valid(self):
+        staff = Staff("frank", "pass123")
+        shift = Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        db.session.add(shift)
+        db.session.commit()
+        shift = staff_controller.clock_in(staff.id, shift.id)
+        self.assertIsNotNone(shift.clock_in)
+
+    def test_clock_in_invalid_shift(self):
+        staff = Staff("george", "pass123")
+        with self.assertRaises(ValueError):
+            staff_controller.clock_in(staff.id, 999)
+
+    def test_clock_out_valid(self):
+        staff = Staff("harry", "pass123")
+        shift = Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        db.session.add(shift)
+        db.session.commit()
+        shift = staff_controller.clock_out(staff.id, shift.id)
+        self.assertIsNotNone(shift.clock_out)
+
+    def test_clock_out_invalid_shift(self):
+        staff = Staff("ivan", "pass123")
+        with self.assertRaises(ValueError):
+            staff_controller.clock_out(staff.id, 999)
+
+    def test_combined_roster(self):
+        staff = Staff("jack", "pass123")
+        shift1 = Shift(staff_id=staff.id, schedule_id=1, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        shift2 = Shift(staff_id=staff.id, schedule_id=2, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        staff.shifts = [shift1, shift2]
+        roster = staff_controller.get_combined_roster(staff.id)
+        self.assertEqual(len(roster), 2)
+
+    def test_staff_permission_block(self):
+        non_staff = create_user("kelly", "pass123", "user")
+        shift = Shift(staff_id=1, schedule_id=1, start_time=datetime.now(), end_time=datetime.now() + timedelta(hours=2))
+        with self.assertRaises(PermissionError):
+            staff_controller.clock_in(non_staff.id, shift.id)
+
+###  Integration Tests   ###
 
 def test_authenticate():
     user = User("bob", "bobpass","user")
@@ -245,23 +205,12 @@ def test_authenticate():
 
 class UsersIntegrationTests(unittest.TestCase):
 
-    def test_get_all_users_json(self):
-        user = create_user("bot", "bobpass","admin")
-        user = create_user("pam", "pampass","staff")
-        users_json = get_all_users_json()
-        self.assertListEqual([{"id":1, "username":"bot", "role":"admin"}, {"id":2, "username":"pam","role":"staff"}], users_json)
-
-    def test_update_user(self):
-        user = create_user("bot", "bobpass","admin")
-        update_user(1, "ronnie")
-        user = get_user(1)
-        assert user.username == "ronnie"
-
     def test_create_and_get_user(self):
-        user = create_user("alex", "alexpass", "staff")
+        user= create_user("alice","pass123", "user")
         retrieved = get_user(user.id)
-        self.assertEqual(retrieved.username, "alex")
-        self.assertEqual(retrieved.role, "staff")
+        self.assertEqual(retrieved.username, "alice")
+        self.assertEqual(retrieved.role, "user")
+
     
     def test_get_all_users_json_integration(self):
         create_user("bot", "bobpass", "admin")
@@ -277,17 +226,15 @@ class UsersIntegrationTests(unittest.TestCase):
         admin = create_user("admin1", "adminpass", "admin")
         staff = create_user("staff1", "staffpass", "staff")
 
-        schedule = Schedule(name="Week 1 Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
+        schedule = ScheduleController.create_schedule(admin.id, "Week Schedule")
 
         start = datetime.now()
         end = start + timedelta(hours=8)
 
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
+        shift = ScheduleController.add_shift(schedule.id, staff.id, start, end)
         retrieved = get_user(staff.id)
 
-        self.assertIn(shift.id, [s.id for s in retrieved.shifts])
+        self.assertIn(shift, retrieved.shifts)
         self.assertEqual(shift.staff_id, staff.id)
         self.assertEqual(shift.schedule_id, schedule.id)
 
@@ -296,17 +243,15 @@ class UsersIntegrationTests(unittest.TestCase):
         staff = create_user("jane", "janepass", "staff")
         other_staff = create_user("mark", "markpass", "staff")
 
-        schedule = Schedule(name="Shared Roster", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
+        schedule = ScheduleController.create_schedule(admin.id,"Shared Roster")
 
         start = datetime.now()
         end = start + timedelta(hours=8)
 
-        schedule_shift(admin.id, staff.id, schedule.id, start, end)
-        schedule_shift(admin.id, other_staff.id, schedule.id, start, end)
+        ScheduleController.add_shift(schedule.id, staff.id, start, end)
+        ScheduleController.add_shift(schedule.id, other_staff.id, start, end)
 
-        roster = get_combined_roster(staff.id)
+        roster = staff_controller.get_combined_roster(staff.id)
         self.assertTrue(any(s["staff_id"] == staff.id for s in roster))
         self.assertTrue(any(s["staff_id"] == other_staff.id for s in roster))
 
@@ -314,20 +259,18 @@ class UsersIntegrationTests(unittest.TestCase):
         admin = create_user("admin", "adminpass", "admin")
         staff = create_user("lee", "leepass", "staff")
 
-        schedule = Schedule(name="Daily Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
-
+        schedule = ScheduleController.create_schedule(admin.id, "Daily Schedule")
+        
         start = datetime.now()
         end = start + timedelta(hours=8)
 
-        shift = schedule_shift(admin.id, staff.id, schedule.id, start, end)
+        shift = ScheduleController.add_shift(schedule.id, staff.id, start, end)
 
-        clock_in(staff.id, shift.id)
-        clock_out(staff.id, shift.id)
+        staff_controller.clock_in(staff.id, shift.id)
+        staff_controller.clock_out(staff.id, shift.id)
 
 
-        updated_shift = get_shift(shift.id)
+        updated_shift = Shift.query.get(shift.id)
         self.assertIsNotNone(updated_shift.clock_in)
         self.assertIsNotNone(updated_shift.clock_out)
         self.assertLess(updated_shift.clock_in, updated_shift.clock_out)
@@ -336,36 +279,29 @@ class UsersIntegrationTests(unittest.TestCase):
         admin = create_user("boss", "boss123", "admin")
         staff = create_user("sam", "sampass", "staff")
 
-        schedule = Schedule(name="Weekly Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
+        schedule = ScheduleController.create_schedule(admin.id, "Weekly Schedule")
 
         start = datetime.now()
         end = start + timedelta(hours=8)
 
-        schedule_shift(admin.id, staff.id, schedule.id, start, end)
-        report = get_shift_report(admin.id)
+        ScheduleController.add_shift(schedule.id, staff.id, start, end)
+        report = ScheduleController.get_Schedule_report(schedule.id)
 
-        self.assertTrue(any("sam" in r["staff_name"] for r in report))
-        self.assertTrue(all("start_time" in r and "end_time" in r for r in report))
+        self.assertTrue(any(s["staff_id"]==staff.id for s in report ["shifts"]))
+        self.assertTrue("start_time" in report["shifts"][0] and "end_time" in report ["shifts"][0])
 
     def test_permission_restrictions(self):
-        admin = create_user("admin", "adminpass", "admin")
+        admin = create_user("admin4", "adminpass", "admin")
         staff = create_user("worker", "workpass", "staff")
 
         # Create schedule
-        schedule = Schedule(name="Restricted Schedule", created_by=admin.id)
-        db.session.add(schedule)
-        db.session.commit()
+        schedule = ScheduleController.create_schedule(admin.id, "Restricted Schedule")
 
         start = datetime.now()
         end = start + timedelta(hours=8)
 
         with self.assertRaises(PermissionError):
-            schedule_shift(staff.id, staff.id, schedule.id, start, end)
+            ScheduleController.add_shift(schedule.id, staff.id, start, end)
 
         with self.assertRaises(PermissionError):
-            get_combined_roster(admin.id)
-
-        with self.assertRaises(PermissionError):
-            get_shift_report(staff.id)
+            staff_controller.get_combined_roster(admin.id)

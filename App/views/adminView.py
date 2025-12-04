@@ -1,77 +1,136 @@
-# app/views/staff_views.py
-from flask import Blueprint, jsonify, request
+# app/views/admin_views.py
+from flask import Blueprint, jsonify, request, render_template, redirect, url_for, flash
+from flask_login import login_required, current_user
 from datetime import datetime
 from App.controllers import staff, auth, admin
-from flask_jwt_extended import jwt_required, get_jwt_identity
+# Removed flask_jwt_extended import
 from sqlalchemy.exc import SQLAlchemyError
+from App.models import Shift, Schedule
+from App.database import db
 
 admin_view = Blueprint('admin_view', __name__, template_folder='../templates')
 
-# Admin authentication decorator
-# def admin_required(fn):
-#     @jwt_required()
-#     def wrapper(*args, **kwargs):
-#         user_id = get_jwt_identity()
-#         user = auth.get_user(user_id)
-#         if not user or not user.is_admin:
-#             return jsonify({"error": "Admin access required"}), 403
-#         return fn(*args, **kwargs)
-#     return wrapper
 # Based on the controllers in App/controllers/admin.py, admins can do the following actions:
 # 1. Create Schedule
 # 2. Get Schedule Report
+# 3. View Dashboard with real data
+
+@admin_view.route('/dashboard', methods=['GET'])
+def dashboard():
+    """Render the admin dashboard with real data."""
+    try:
+        total_staff = admin.get_total_staff_count()
+        shifts_this_week = admin.get_shifts_this_week()
+        pending_requests = admin.get_pending_swap_requests()
+        attendance = admin.get_staff_attendance()
+        
+        return render_template('admin/index.html',
+                             total_staff=total_staff,
+                             shifts_this_week=shifts_this_week,
+                             pending_requests_count=len(pending_requests),
+                             pending_requests=pending_requests,
+                             attendance=attendance)
+    except SQLAlchemyError as e:
+        return jsonify({"error": "Database error"}), 500
+
+@admin_view.route('/api/dashboard-overview', methods=['GET'])
+def dashboard_overview():
+    """API endpoint for dashboard overview metrics."""
+    try:
+        total_staff = admin.get_total_staff_count()
+        shifts_this_week = admin.get_shifts_this_week()
+        pending_requests = admin.get_pending_swap_requests()
+        
+        return jsonify({
+            "total_staff": total_staff,
+            "shifts_this_week": shifts_this_week,
+            "pending_requests": len(pending_requests)
+        }), 200
+    except SQLAlchemyError:
+        return jsonify({"error": "Database error"}), 500
+
+@admin_view.route('/api/staff-attendance', methods=['GET'])
+def staff_attendance():
+    """API endpoint for staff attendance data."""
+    try:
+        attendance = admin.get_staff_attendance()
+        return jsonify(attendance), 200
+    except SQLAlchemyError:
+        return jsonify({"error": "Database error"}), 500
+
+@admin_view.route('/api/pending-swap-requests', methods=['GET'])
+def pending_swap_requests():
+    """API endpoint for pending shift swap requests."""
+    try:
+        requests = admin.get_pending_swap_requests()
+        return jsonify(requests), 200
+    except SQLAlchemyError:
+        return jsonify({"error": "Database error"}), 500
+
+@admin_view.route('/api/swap-request/<int:request_id>/approve', methods=['POST'])
+def approve_swap_request(request_id):
+    """Approve a shift swap request."""
+    try:
+        swap_req = admin.approve_swap_request(request_id)
+        return jsonify({"message": "Swap request approved", "request": swap_req.get_json()}), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+    except SQLAlchemyError:
+        return jsonify({"error": "Database error"}), 500
+
+@admin_view.route('/api/swap-request/<int:request_id>/deny', methods=['POST'])
+def deny_swap_request(request_id):
+    """Deny a shift swap request."""
+    try:
+        swap_req = admin.deny_swap_request(request_id)
+        return jsonify({"message": "Swap request denied", "request": swap_req.get_json()}), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+    except SQLAlchemyError:
+        return jsonify({"error": "Database error"}), 500
 
 @admin_view.route('/createSchedule', methods=['POST'])
-@jwt_required()
 def createSchedule():
     try:
-        admin_id = get_jwt_identity()
         data = request.get_json()
-        scheduleName = data.get("scheduleName") # gets the scheduleName from the request body
-        schedule = admin.create_schedule(admin_id, scheduleName)  # Call controller method
-        
-        return jsonify(schedule.get_json()), 200 # Return the created schedule as JSON
+        admin_id = data.get("admin_id")
+        scheduleName = data.get("scheduleName")
+        schedule = admin.create_schedule(admin_id, scheduleName)
+        return jsonify(schedule.get_json()), 200
     except (PermissionError, ValueError) as e:
         return jsonify({"error": str(e)}), 403
     except SQLAlchemyError:
         return jsonify({"error": "Database error"}), 500
 
+
 @admin_view.route('/createShift', methods=['POST'])
-@jwt_required()
 def createShift():
     try:
-        admin_id = get_jwt_identity()
         data = request.get_json()
-        scheduleID = data.get("scheduleID") # gets the scheduleID from the request body
-        staffID = data.get("staffID") # gets the staffID from the request body
-        startTime = data.get("start_time") # gets the startTime from the request body
-        endTime = data.get("end_time") # gets the endTime from the request body
-
-    # Try ISO first, fallback to "YYYY-MM-DD HH:MM:SS"
+        admin_id = data.get("admin_id")
+        scheduleID = data.get("scheduleID")
+        staffID = data.get("staffID")
+        startTime = data.get("start_time")
+        endTime = data.get("end_time")
         try:
             start_time = datetime.fromisoformat(startTime)
             end_time = datetime.fromisoformat(endTime)
         except ValueError:
             start_time = datetime.strptime(startTime, "%Y-%m-%d %H:%M:%S")
             end_time = datetime.strptime(endTime, "%Y-%m-%d %H:%M:%S")
-
-        shift = admin.schedule_shift(admin_id, staffID, scheduleID, start_time, end_time)  # Call controller method
+        shift = admin.schedule_shift(admin_id, staffID, scheduleID, start_time, end_time)
         print("Debug: Created shift in view:", shift.get_json())
-        
-        return jsonify(shift.get_json()), 200 # Return the created shift as JSON
+        return jsonify(shift.get_json()), 200
     except (PermissionError, ValueError) as e:
         return jsonify({"error": str(e)}), 403
     except SQLAlchemyError:
         return jsonify({"error": "Database error"}), 500
 
 @admin_view.route('/shiftReport', methods=['GET'])
-@jwt_required()
 def shiftReport():
     try:
-        admin_id = get_jwt_identity()
-        report = admin.get_shift_report(admin_id)  # Call controller method
+        admin_id = request.args.get('admin_id')
+        report = admin.get_shift_report(admin_id)
         return jsonify(report), 200
-    except (PermissionError, ValueError) as e:
-        return jsonify({"error": str(e)}), 403
     except SQLAlchemyError:
         return jsonify({"error": "Database error"}), 500

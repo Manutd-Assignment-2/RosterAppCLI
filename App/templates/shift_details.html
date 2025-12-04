@@ -1,0 +1,68 @@
+{% extends "layout.html" %}
+{% block title %}Shift Details — Scheduloid{% endblock %}
+
+{% block nav_actions %}
+<a href="{{ url_for('index_views.staff_dashboard') }}" class="link">Back to Dashboard</a>
+{% endblock %}
+
+{% block content %}
+<!-- Page Header -->
+<section class="card">
+    <div class="card-header">
+        <h1 class="card-title">Shift Details</h1>
+        <p class="card-subtitle">View your assigned shift information</p>
+    </div>
+</section>
+
+<!-- Shift Information -->
+<section class="card">
+    <div class="card-header">
+        <h2 class="card-title">Shift Information</h2>
+    </div>
+    <div class="card-body">
+        <div class="flex-col" style="gap: 0;">
+            <div class="info-row">
+                <span class="info-label">Shift ID</span>
+                <span class="info-value">1</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Location</span>
+                <span class="info-value">Front Desk</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Date</span>
+                <span class="info-value">2025-10-24 (Friday)</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Start Time</span>
+                <span class="info-value">09:00 AM</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">End Time</span>
+                <span class="info-value">05:00 PM</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Duration</span>
+                <span class="info-value">8 hours</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Status</span>
+                <span class="info-value" style="color: #14b8a6; font-weight: 700;">Assigned</span>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Quick Actions -->
+<section class="card">
+    <div class="card-header">
+        <h2 class="card-title">Quick Actions</h2>
+    </div>
+    <div class="card-body">
+        <div class="flex-row">
+            <button class="btn primary" onclick="location.href='{{ url_for('index_views.staff_clock') }}'">Clock In/Out</button>
+            <button class="btn" style="background: #14b8a6;" onclick="location.href='{{ url_for('index_views.request_swap') }}'">Request Swap</button>
+        </div>
+    </div>
+</section>
+{% endblock %}

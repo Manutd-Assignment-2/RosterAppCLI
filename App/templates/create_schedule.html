@@ -1,0 +1,109 @@
+{% extends 'layout.html' %}
+{% block title %}Create Schedule — Scheduloid{% endblock %}
+
+{% block nav_actions %}
+<a href="{{ url_for('index_views.admin_dashboard') }}" class="link">Back to Dashboard</a>
+{% endblock %}
+
+{% block content %}
+<!-- Page Header -->
+<section class="card">
+    <div class="card-header">
+        <h1 class="card-title">Create Schedule</h1>
+        <p class="card-subtitle">Create a weekly schedule and assign shifts</p>
+    </div>
+</section>
+
+<div style="display: grid; grid-template-columns: 1fr 320px; gap: 1.5rem;">
+    <!-- Main Form -->
+    <section class="card">
+        <div class="card-header">
+            <h2 class="card-title">Schedule Details</h2>
+        </div>
+        <div class="card-body">
+            <form method="POST">
+                <div class="flex-col">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label for="schedule_name">Schedule Name</label>
+                        <input type="text" id="schedule_name" name="schedule_name" placeholder="e.g., Week of Dec 1" required>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="week_start">Week Start Date</label>
+                            <input type="date" id="week_start" name="week_start" required>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="week_end">Week End Date</label>
+                            <input type="date" id="week_end" name="week_end" required>
+                        </div>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label>Select Shifts to Include</label>
+                        <div style="background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 1rem; max-height: 300px; overflow-y: auto;">
+                            {% if available_shifts %}
+                            <div class="flex-col" style="gap: 0.75rem;">
+                                {% for shift in available_shifts %}
+                                <div class="flex-row" style="gap: 0.75rem; align-items: flex-start;">
+                                    <input type="checkbox" id="shift_{{ shift.id }}" name="shifts" value="{{ shift.id }}" style="width: auto; margin-top: 0.25rem;">
+                                    <label for="shift_{{ shift.id }}" style="margin: 0; cursor: pointer; flex: 1;">
+                                        <span style="color: #e2e8f0; font-weight: 600;">{{ shift.staff.username if shift.staff else 'Unknown Staff' }}</span><br>
+                                        <span style="color: #94a3b8; font-size: 0.85rem;">{{ shift.start_time.strftime('%Y-%m-%d %H:%M') }} - {{ shift.end_time.strftime('%H:%M') }}</span>
+                                    </label>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div style="text-align: center; padding: 1.5rem; color: #94a3b8;">
+                                <p style="margin: 0;">No unassigned shifts available.</p>
+                                <p style="margin: 0.5rem 0 0 0;"><a href="{{ url_for('index_views.create_shift') }}" class="link">Create shifts first</a></p>
+                            </div>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div class="flex-row" style="margin-top: 0.5rem;">
+                        <button type="submit" class="btn primary" {% if not available_shifts %}disabled{% endif %}>Create Schedule</button>
+                        <a href="/admin/dashboard" class="btn">Cancel</a>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </section>
+
+    <!-- Info Panel -->
+    <section class="card" style="height: fit-content;">
+        <div class="card-header">
+            <h2 class="card-title">How to Create</h2>
+        </div>
+        <div class="card-body">
+            <div class="flex-col" style="gap: 0;">
+                <div class="info-row">
+                    <span class="info-label">Step 1</span>
+                    <span class="info-value">Enter schedule name</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Step 2</span>
+                    <span class="info-value">Select date range</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Step 3</span>
+                    <span class="info-value">Check shifts to include</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Step 4</span>
+                    <span class="info-value">Click "Create Schedule"</span>
+                </div>
+            </div>
+        </div>
+        <div class="card-header" style="border-top: 1px solid #334155;">
+            <h2 class="card-title">Requirements</h2>
+        </div>
+        <div class="card-body">
+            <ul style="margin: 0; padding-left: 1.25rem; color: #94a3b8; font-size: 0.9rem; line-height: 1.8;">
+                <li>Create shifts before schedules</li>
+                <li>Shifts can only be in one schedule</li>
+                <li>Only unassigned shifts shown</li>
+            </ul>
+        </div>
+    </section>
+</div>
+{% endblock %}

@@ -1,5 +1,106 @@
-{% extends 'admin/master.html' %}
+{% extends 'layout.html' %}
+{% block title %}Admin Dashboard — Scheduloid{% endblock %}
 
-{% block body %}
-  <p>Hello world</p>
+{% block content %}
+<div style="display: grid; grid-template-columns: 250px 1fr; gap: 1.5rem;">
+    <!-- Sidebar -->
+    <div>
+        <section class="card" style="position: sticky; top: 1.5rem;">
+            <div class="card-header">
+                <h2 class="card-title">Admin Actions</h2>
+            </div>
+            <div class="card-body">
+                <div class="flex-col" style="gap: 0.75rem;">
+                    <a href="/admin/users" class="btn full-width">User List</a>
+                    <a href="/admin/roster" class="btn full-width">Weekly Roster</a>
+                    <a href="/admin/create-shift" class="btn full-width">Create Shift</a>
+                    <a href="/admin/create-schedule" class="btn full-width">Create Schedule</a>
+                    <a href="/admin/select-schedule" class="btn full-width">Schedule Strategy</a>
+                    <a href="/admin/view-request" class="btn full-width">View Requests</a>
+                    <a href="/admin/reports" class="btn full-width">View Reports</a>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- Main Content -->
+    <div class="flex-col" style="gap: 1.5rem;">
+        <!-- Page Header -->
+        <section class="card">
+            <div class="card-header">
+                <h1 class="card-title">Admin Dashboard</h1>
+                <p class="card-subtitle">Overview of your rostering system</p>
+            </div>
+        </section>
+
+        <!-- Stats Overview -->
+        <section class="card">
+            <div class="card-header">
+                <h2 class="card-title">Dashboard Overview</h2>
+            </div>
+            <div class="card-body">
+                <div class="flex-row">
+                    <div class="stat-box">
+                        <p class="stat-label">Total Staff</p>
+                        <p class="stat-value">{{ total_staff }}</p>
+                    </div>
+                    <div class="stat-box teal">
+                        <p class="stat-label">Shifts This Week</p>
+                        <p class="stat-value">{{ shifts_this_week }}</p>
+                    </div>
+                    <div class="stat-box amber">
+                        <p class="stat-label">Pending Requests</p>
+                        <p class="stat-value">{{ pending_requests_count }}</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Staff Attendance -->
+        <section class="card">
+            <div class="card-header">
+                <h2 class="card-title">Staff Attendance</h2>
+                <p class="card-subtitle">Today's attendance records</p>
+            </div>
+            <div class="card-body">
+                {% if attendance %}
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Staff Member</th>
+                            <th>Clock In</th>
+                            <th>Clock Out</th>
+                            <th>Hours</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for record in attendance %}
+                        <tr>
+                            <td style="font-weight: 600; color: #60a5fa;">{{ record.staff_name }}</td>
+                            <td>{{ record.clock_in }}</td>
+                            <td>{{ record.clock_out }}</td>
+                            <td>{{ record.hours }}</td>
+                            <td>
+                                {% if record.status == 'Present' %}
+                                <span style="color: #14b8a6; font-weight: 600;">Present</span>
+                                {% elif record.status == 'Clocked In' %}
+                                <span style="color: #fbbf24; font-weight: 600;">Clocked In</span>
+                                {% else %}
+                                <span style="color: #ef4444; font-weight: 600;">{{ record.status }}</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% else %}
+                <div style="background: #0f172a; border-radius: 8px; padding: 2rem; text-align: center;">
+                    <p style="margin: 0; color: #94a3b8;">No attendance records for today.</p>
+                </div>
+                {% endif %}
+            </div>
+        </section>
+    </div>
+</div>
 {% endblock %}
